@@ -26,6 +26,8 @@ Keep status files out of git: in a git repo, add `.agent-status/` to `.git/info/
 3. Integrate per the chosen mode. Commit messages: one line of intent, no attribution.
 4. Keep a running ledger in the thread: done / in progress / next / decisions. Update it after every task, so it survives context compaction. Note each running agent's status file path in the ledger.
 
+5. When agents share a machine or a scarce resource (CPU-heavy builds, a load test, a test that measures timing), decide the order of their heavy steps yourself and start each when the previous one is done. Never ask agents to coordinate with each other: they cannot see each other and will wait on each other.
+
 ## Status file (paste into every subagent prompt)
 
 > Keep a status file at `.agent-status/<task-name>.md` at the root of your working tree (your worktree, or the shared tree), creating the folder if needed. It is for the lead, not for you: keep it short and overwrite it, never append.
@@ -46,6 +48,8 @@ Keep status files out of git: in a git repo, add `.agent-status/` to `.git/info/
 >   ```
 >   Take every time from the clock (`date -u +%FT%TZ`, or `TZ=Asia/Kolkata date` for local time) when you write it; never estimate or invent a timestamp. A step's duration is the difference between two clock readings. Each finished step carries how long it took. The estimate is computed, never a gut feeling: the average duration of your finished steps times the steps left, plus, for long commands still ahead, how long that command actually took when you ran it (or a quick measured run), not a padded guess. Agents work several times faster than human-paced intuition suggests, so do not add safety margins; show the arithmetic in the `eta` line and revise it at every update.
 > - Never leave a background process running unattended: give long commands a timeout, and record background PIDs in the file. Before you finish, stop every process you started.
+> - Never end your turn to wait for something you did not start yourself (another agent's command, a shared machine becoming free): only your own background commands wake you up, so you would stall silently. Wait in the foreground instead, with a timeout and a poll loop.
+> - A wait loop must not search the process list for a pattern that also appears in its own command line, or it waits for itself forever.
 > - Delete the file just before you send your final report.
 
 ## When the user asks what an agent is doing
@@ -59,6 +63,8 @@ You cannot see inside a subagent, so never assume "still running" means "still w
 - **Fresh:** `updated:` within about 15 minutes, or within the time a named long command needs. Leave it alone.
 - **Stale:** older than that with no new commits or file changes in its worktree. Check what it says it is waiting on: is the PID alive, is its log still growing? A dead process or a log that stopped growing means it is stuck.
 - **Stuck:** send the agent one short message naming what you see (for example "your status says waiting on PID 4242, which exited 20 minutes ago"). If nothing changes within a few minutes, stop the agent, kill any processes it left behind, keep its committed work, and relaunch the remaining part with a fresh prompt that says what was already done.
+- **Idle:** the agent's task shows it finished or stopped, but its status says it waits on something (often a process it did not start). It will not wake up by itself. Resume it with a message that names what changed ("the run you were waiting for finished at 18:13; start step 4 now"), or finish the step yourself.
+- Before you tell the user an agent is running, check that the process its status names is alive and its log is growing. An agent is not "running" just because its status file exists.
 - Tell the user plainly when you stopped or relaunched an agent and why. Never report "waiting for the agent" for an agent whose status is stale.
 
 ## Rules
