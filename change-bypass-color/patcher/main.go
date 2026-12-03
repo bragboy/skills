@@ -9,9 +9,11 @@
 // so the patch (1) rewrites that color in the source, keeping the module's
 // byte length, (2) clears the module's bytecode length in Bun's module table
 // so Bun compiles the patched source instead, and (3) blanks the module's
-// "@bytecode" pragma. The result is re-signed ad hoc by the caller.
+// "@bytecode" pragma. On macOS the caller then re-signs the result ad hoc.
 //
-// Layout (Bun 1.4, macOS): the __BUN,__bun section holds a u64 payload length
+// Layout (Bun 1.4): the payload sits in the __BUN,__bun section on macOS
+// (Mach-O) and in the .bun section on Linux (ELF). Either section holds a u64
+// payload length
 // then the payload. The payload ends with a 32-byte Offsets struct and the
 // trailer "\n---- Bun! ----\n". Offsets.modules is {u32 offset, u32 length}
 // into the payload; each module record is 13 u32 words: name, contents,
@@ -21,6 +23,7 @@ package main
 
 import (
 	"bytes"
+	"debug/elf"
 	"debug/macho"
 	"encoding/binary"
 	"errors"
@@ -137,16 +140,25 @@ func run(path, color string, dryRun bool) error {
 	return os.WriteFile(path, data, info.Mode().Perm())
 }
 
-// bunSection returns the file offset of the __BUN,__bun section.
+// bunSection returns the file offset of Bun's payload section: __BUN,__bun
+// in a Mach-O executable (macOS), .bun in an ELF executable (Linux).
 func bunSection(path string) (uint64, error) {
-	f, err := macho.Open(path)
+	if f, err := macho.Open(path); err == nil {
+		defer f.Close()
+		s := f.Section("__bun")
+		if s == nil || s.Seg != "__BUN" {
+			return 0, errors.New("no __BUN,__bun section: not a Bun single-file executable")
+		}
+		return uint64(s.Offset), nil
+	}
+	f, err := elf.Open(path)
 	if err != nil {
-		return 0, fmt.Errorf("not a Mach-O executable (macOS only): %w", err)
+		return 0, errors.New("neither a Mach-O nor an ELF executable")
 	}
 	defer f.Close()
-	s := f.Section("__bun")
-	if s == nil || s.Seg != "__BUN" {
-		return 0, errors.New("no __BUN,__bun section: not a Bun single-file executable")
+	s := f.Section(".bun")
+	if s == nil || s.Type == elf.SHT_NOBITS {
+		return 0, errors.New("no .bun section: not a Bun single-file executable")
 	}
-	return uint64(s.Offset), nil
+	return s.Offset, nil
 }
