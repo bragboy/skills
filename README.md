@@ -74,3 +74,13 @@ Claude Code only. In bypass permissions mode, Claude Code shows a bright red "by
 It works on a copy first: a small Go program rewrites the label's color in the bundled source and makes Bun compile that one file from source instead of its precompiled bytecode. The script then re-signs the copy (on macOS), starts it in a hidden terminal to check that the label is no longer red and nothing failed to load, and only then swaps it in. The original binary is kept beside it as `<version>.orig`.
 
 Every Claude Code update brings the red label back. Run the skill again, then `/restart`. If an update changes Claude Code's internals, it stops without installing anything and says where to look. Works on macOS (Apple Silicon or Intel) and Linux (x86-64). Needs Claude Code's native installer (`~/.local/bin/claude`), Go, and Perl. Run it from a folder Claude Code already trusts, or the check sees the trust prompt instead of the label.
+
+### No Rm
+
+Keeps long unattended runs from stalling on a delete prompt. Even in bypass permissions mode, Claude Code still asks before some deletions it considers risky, such as `rm -rf` or `rm` with wildcards. If you start a big job with lots of parallel agents and walk away, one such command can leave the whole run waiting for an approval nobody is there to give.
+
+With this skill on, for the rest of the session, the agent never uses `rm` with wildcards, `rm -r` or `rm -rf`, or `rm` on paths outside the working directory. It also avoids workarounds that do the same thing, like `find -delete`, `xargs rm`, `git clean` or a script that deletes files. Instead it moves unwanted files to a `./.trash` folder in the working directory (kept out of git through `.git/info/exclude`), and you empty it when you are back. A single file can still be removed with a plain `rm` on one explicit path.
+
+Subagents do not inherit the skill, so the agent copies the rules into every subagent's prompt. At the end of the session it tells you what is in `./.trash`.
+
+This is an instruction, not a hard block. For a guarantee, pair it with a `PreToolUse` hook that rejects these commands, so the agent gets an immediate "no" instead of a prompt that waits.
