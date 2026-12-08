@@ -45,25 +45,26 @@ const (
 var colorRe = regexp.MustCompile(`color:"([^"]*)"( *),external:"bypassPermissions"`)
 
 func main() {
-	color := flag.String("color", "#888", `new color: a theme key ("text", "inactive") or "#rgb"/"#rrggbb"`)
+	color := flag.String("color", "#888", `older (source) builds: new color, a theme key ("text", "inactive") or "#rgb"`)
+	like := flag.String("like", "default", "AOT builds (2.1.339+): use the color of this mode: default (gray), plan, acceptEdits or auto")
 	dryRun := flag.Bool("dry-run", false, "report what would change without writing")
 	flag.Parse()
 	if flag.NArg() != 1 {
 		fmt.Fprintln(os.Stderr, "usage: patcher [-color #888] [-dry-run] <claude binary>")
 		os.Exit(2)
 	}
-	if err := run(flag.Arg(0), *color, *dryRun); err != nil {
+	if err := run(flag.Arg(0), *color, *like, *dryRun); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-func run(path, color string, dryRun bool) error {
+func run(path, color, like string, dryRun bool) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	sectOff, err := bunSection(path)
+	sectOff, arm64, err := bunSection(path)
 	if err != nil {
 		return err
 	}
@@ -72,6 +73,19 @@ func run(path, color string, dryRun bool) error {
 	end := payload + payloadLen
 	if end > uint64(len(data)) || !bytes.Equal(data[end-uint64(len(trailer)):end], []byte(trailer)) {
 		return errors.New("Bun trailer not found: unknown executable layout")
+	}
+	aot, err := findAOT(data, payload, end)
+	if err != nil {
+		return err
+	}
+	if aot != nil {
+		if !arm64 {
+			return errors.New("ahead-of-time compiled build on x86-64: only arm64 is supported so far")
+		}
+		if err := patchAOT(aot, like, dryRun); err != nil || dryRun {
+			return err
+		}
+		return writeBack(path, data)
 	}
 	offs := data[end-uint64(len(trailer))-offsetsSize:]
 	modOff := uint64(binary.LittleEndian.Uint32(offs[8:]))
@@ -133,6 +147,10 @@ func run(path, color string, dryRun bool) error {
 	if dryRun {
 		return nil
 	}
+	return writeBack(path, data)
+}
+
+func writeBack(path string, data []byte) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
@@ -142,23 +160,23 @@ func run(path, color string, dryRun bool) error {
 
 // bunSection returns the file offset of Bun's payload section: __BUN,__bun
 // in a Mach-O executable (macOS), .bun in an ELF executable (Linux).
-func bunSection(path string) (uint64, error) {
+func bunSection(path string) (uint64, bool, error) {
 	if f, err := macho.Open(path); err == nil {
 		defer f.Close()
 		s := f.Section("__bun")
 		if s == nil || s.Seg != "__BUN" {
-			return 0, errors.New("no __BUN,__bun section: not a Bun single-file executable")
+			return 0, false, errors.New("no __BUN,__bun section: not a Bun single-file executable")
 		}
-		return uint64(s.Offset), nil
+		return uint64(s.Offset), f.Cpu == macho.CpuArm64, nil
 	}
 	f, err := elf.Open(path)
 	if err != nil {
-		return 0, errors.New("neither a Mach-O nor an ELF executable")
+		return 0, false, errors.New("neither a Mach-O nor an ELF executable")
 	}
 	defer f.Close()
 	s := f.Section(".bun")
 	if s == nil || s.Type == elf.SHT_NOBITS {
-		return 0, errors.New("no .bun section: not a Bun single-file executable")
+		return 0, false, errors.New("no .bun section: not a Bun single-file executable")
 	}
-	return s.Offset, nil
+	return s.Offset, f.Machine == elf.EM_AARCH64, nil
 }

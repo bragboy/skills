@@ -4,10 +4,20 @@
 # then swaps it in, keeping the unpatched binary as <version>.orig.
 # Works on macOS (Mach-O, re-signed ad hoc) and Linux (ELF, no signing).
 #
-# usage: apply.sh [color]   (default #888; a theme key or #rgb that fits)
+# usage: apply.sh [mode|color]
+#   2.1.339+ (Bun AOT builds): borrow the color of another mode: default (gray,
+#   the default), plan, acceptEdits or auto.
+#   Older builds: a theme key or #rgb that fits (default #888).
 set -eu
 
-COLOR="${1:-#888}"
+ARG="${1:-}"
+COLOR="#888"
+LIKE="default"
+case "$ARG" in
+  "") ;;
+  default|plan|acceptEdits|auto) LIKE="$ARG" ;;
+  *) COLOR="$ARG" ;;
+esac
 SKILL_DIR="$(cd "$(dirname "$0")" && pwd)"
 LINK="$HOME/.local/bin/claude"
 TARGET="$(readlink -f "${CLAUDE_BIN:-$LINK}")"
@@ -23,13 +33,13 @@ OS="$(uname -s)"
 if go version >/dev/null 2>&1; then GO="go"; else GO="mise exec go@1.27 -- go"; fi
 (cd "$SKILL_DIR/patcher" && $GO build -o "$WORK/patcher" .)
 
-if "$WORK/patcher" -dry-run -color "$COLOR" "$TARGET" | grep -q "already patched"; then
-  echo "already patched with $COLOR; nothing to do"
+if "$WORK/patcher" -dry-run -color "$COLOR" -like "$LIKE" "$TARGET" | grep -q "already patched"; then
+  echo "already patched; nothing to do"
   exit 0
 fi
 
 cp -p "$TARGET" "$CANDIDATE"
-"$WORK/patcher" -color "$COLOR" "$CANDIDATE"
+"$WORK/patcher" -color "$COLOR" -like "$LIKE" "$CANDIDATE"
 [ "$OS" = Darwin ] && codesign --force -s - "$CANDIDATE" 2>/dev/null
 "$CANDIDATE" --version >/dev/null
 
