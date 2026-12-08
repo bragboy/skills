@@ -26,8 +26,8 @@ There are two kinds of build, and the patcher picks the right path itself:
   source. The patcher finds the compiled mode table and changes which string
   ID the bypass entry loads for its color, so it borrows another mode's color.
   The format is reverse-engineered and documented at the top of
-  `patcher/aot.go`. Only arm64 (the Mac) is supported: on an x86-64 AOT build
-  (the Ubuntu desktop) the patcher stops with an error.
+  `patcher/aot.go`. It handles arm64 (the Mac) and x86-64 (the Ubuntu
+  desktop); only the instruction decoding differs between them.
 
 ## Run it
 
@@ -76,11 +76,10 @@ verified. Report its output, then:
   `patcher/aot.go`, then re-derive it: find the string pool section holding
   `bypass permissions`, its `(offset<<7)|len` entry in the string table (the
   entry index is the string ID), the `movz/movk` pair loading that ID in the
-  code, and the color ID pair right after it. Disassemble with a `.long` file,
-  `clang -c -arch arm64` and `objdump -d` (no llvm-mc here).
-- `ahead-of-time compiled build on x86-64`: the Ubuntu desktop got an AOT
-  build. Port the decoding in `patcher/aot.go` to x86-64 (IDs are likely
-  loaded with `mov r32, imm32`).
+  code, and the color ID load right after it. On the Mac, disassemble with a
+  `.long` (arm64) or `.byte` (x86-64) file, `clang -c -arch arm64|x86_64` and
+  `objdump -d` (no llvm-mc here); a Linux binary can be copied over and read
+  the same way.
 - `bypass mode color not found`: source build whose mode table changed. Search the
   binary for `external:"bypassPermissions"` (`LC_ALL=C grep -a -b -o -F`) and
   update `colorRe` in `patcher/main.go`.

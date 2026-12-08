@@ -6,8 +6,8 @@ package main
 // with shared bytes, and "error" is used all over the program. Instead the
 // patch changes which string the bypass entry of the mode table loads.
 //
-// What the compiled mode table looks like (arm64, reverse-engineered on
-// 2.1.339, nothing here is documented by Bun):
+// What the compiled mode table looks like (reverse-engineered on 2.1.339, arm64
+// macOS and x86-64 Linux; nothing here is documented by Bun):
 //
 //   - The Bun payload holds a blob starting "BUNAOT01". At blob+0x70 is a
 //     table of {u32 offset, u32 size} sections, offsets relative to the blob.
@@ -16,18 +16,18 @@ package main
 //     (offset in pool << 7) | length. Only some IDs have entries there;
 //     short strings like "error" are resolved another way, which this
 //     patcher never needs.
-//   - Code loads a string by its ID: `movz xR, #lo; movk xR, #hi, lsl #16`,
-//     then `bl` a stub that resolves the ID. Either the stub stores the
-//     string into a slot of the object in x0 (`stur x16, [x0, #slot]`), or
-//     it returns it in xR and the next instruction stores it
-//     (`stur xR, [x0, #slot]`).
+//   - Code loads a string by its ID into a register and calls a stub that
+//     resolves it through a per-process cache. Either the stub stores the
+//     string into a slot of the object being built, or it returns it in the
+//     same register and the next instruction stores it. The exact
+//     instructions per architecture are listed above idLoad below.
 //   - Each mode entry loads title, shortTitle, indicator, symbol, color and
 //     external in source order. The color is the first ID pair after the
 //     indicator's ID pair.
 //
-// So: find the indicator IDs of the modes, take the ID pair after each, check
-// the bypass and donor pairs store into the same slot, and copy the donor's ID
-// into the bypass pair's immediates. Same length, nothing else moves.
+// So: find the indicator IDs of the modes, take the ID load after each, check
+// the bypass and donor loads store into the same slot, and copy the donor's ID
+// into the bypass load's immediate. Same length, nothing else moves.
 //
 // The compiled code keeps the bypass color in a register that the dontAsk
 // entry reuses (both were "error"), so dontAsk changes color too.
@@ -56,16 +56,12 @@ type aotImage struct {
 	blob     []byte // the AOT blob, a sub-slice of the file data
 	blobFile uint64 // file offset of blob[0]
 	sections []section
-	words    int // number of 4-byte words in blob
+	arm64    bool // machine code is arm64; otherwise amd64
 }
-
-func (a *aotImage) word(i int) uint32 { return binary.LittleEndian.Uint32(a.blob[i*4:]) }
-
-func (a *aotImage) putWord(i int, v uint32) { binary.LittleEndian.PutUint32(a.blob[i*4:], v) }
 
 // findAOT returns the AOT blob inside the Bun payload, or nil if the binary
 // is not ahead-of-time compiled.
-func findAOT(data []byte, payload, end uint64) (*aotImage, error) {
+func findAOT(data []byte, payload, end uint64, arm64 bool) (*aotImage, error) {
 	search := end
 	if search > payload+(1<<20) {
 		search = payload + (1 << 20)
@@ -76,7 +72,7 @@ func findAOT(data []byte, payload, end uint64) (*aotImage, error) {
 	}
 	start := payload + uint64(i)
 	blob := data[start:end]
-	a := &aotImage{blob: blob, blobFile: start, words: len(blob) / 4}
+	a := &aotImage{blob: blob, blobFile: start, arm64: arm64}
 	if start%4 != 0 {
 		return nil, errors.New("AOT blob is not 4-byte aligned: unknown layout")
 	}
@@ -156,82 +152,180 @@ func (a *aotImage) stringIDs(s string) []uint32 {
 	return ids
 }
 
-// arm64 decoding, just what the mode table uses.
+// An ID load is the instruction(s) putting a string ID in a register, which
+// the next instruction passes to a stub with a call. Positions are byte
+// offsets into the blob.
+//
+//	arm64: movz xR, #lo ; movk xR, #hi, lsl #16 ; bl stub
+//	amd64: mov r32, imm32 (b8+r, or 41 b8+r for r8d-r15d) ; call stub (e8)
+//
+// Then either the stub stores the string into a slot of the object being
+// built, or it returns it in the same register and the next instruction
+// stores it: arm64 `stur xR, [x0, #slot]`, amd64 `mov [reg+slot], rR`.
+
+type idLoad struct {
+	pos, size int    // where the load starts and how long it is, call excluded
+	id, reg   uint32 // the ID and the register it goes in
+}
+
+func (a *aotImage) step() int {
+	if a.arm64 {
+		return 4
+	}
+	return 1
+}
+
+func (a *aotImage) loadAt(p int) (idLoad, bool) {
+	if a.arm64 {
+		return a.loadArm64(p)
+	}
+	return a.loadAmd64(p)
+}
+
+func (a *aotImage) slotOf(l idLoad) (int32, bool) {
+	if a.arm64 {
+		return a.slotArm64(l)
+	}
+	return a.slotAmd64(l)
+}
+
+func (a *aotImage) setID(l idLoad, id uint32) {
+	if a.arm64 {
+		w0, w1 := a.u32(l.pos), a.u32(l.pos+4)
+		a.putU32(l.pos, w0&^(0xffff<<5)|(id&0xffff)<<5)
+		a.putU32(l.pos+4, w1&^(0xffff<<5)|(id>>16)<<5)
+		return
+	}
+	a.putU32(l.pos+l.size-4, id)
+}
+
+func (a *aotImage) u32(p int) uint32 { return binary.LittleEndian.Uint32(a.blob[p:]) }
+
+func (a *aotImage) putU32(p int, v uint32) { binary.LittleEndian.PutUint32(a.blob[p:], v) }
+
+// arm64
 
 func isMovz64(w uint32) bool      { return w&0xffe00000 == 0xd2800000 } // hw=0
 func isMovk64Lsl16(w uint32) bool { return w&0xffe00000 == 0xf2a00000 }
 func imm16(w uint32) uint32       { return (w >> 5) & 0xffff }
-func rd(w uint32) uint32          { return w & 31 }
 func isBL(w uint32) bool          { return w&0xfc000000 == 0x94000000 }
 
-func blTarget(i int, w uint32) int {
-	off := int32(w<<6) >> 6 // sign-extend imm26
-	return i + int(off)
-}
+// blTarget returns the byte offset a `bl` at byte offset p jumps to.
+func blTarget(p int, w uint32) int { return p + 4*int(int32(w<<6)>>6) }
 
 // sturX0 reports whether w is `stur xT, [x0, #imm]` and returns T and imm.
 func sturX0(w uint32) (t uint32, imm int32, ok bool) {
 	if w&0xffe00c00 != 0xf8000000 || (w>>5)&31 != 0 {
 		return 0, 0, false
 	}
-	imm = int32((w>>12)&0x1ff<<23) >> 23
-	return w & 31, imm, true
+	return w & 31, int32(((w>>12)&0x1ff)<<23) >> 23, true
 }
 
-// idPair reports whether words i, i+1 load a 32-bit ID into one register.
-func (a *aotImage) idPair(i int) (id, reg uint32, ok bool) {
-	if i < 0 || i+1 >= a.words {
-		return 0, 0, false
+func (a *aotImage) loadArm64(p int) (idLoad, bool) {
+	if p < 0 || p%4 != 0 || p+12 > len(a.blob) {
+		return idLoad{}, false
 	}
-	w0, w1 := a.word(i), a.word(i+1)
-	if !isMovz64(w0) || !isMovk64Lsl16(w1) || rd(w0) != rd(w1) {
-		return 0, 0, false
+	w0, w1 := a.u32(p), a.u32(p+4)
+	if !isMovz64(w0) || !isMovk64Lsl16(w1) || w0&31 != w1&31 || !isBL(a.u32(p+8)) {
+		return idLoad{}, false
 	}
-	return imm16(w0) | imm16(w1)<<16, rd(w0), true
+	return idLoad{pos: p, size: 8, id: imm16(w0) | imm16(w1)<<16, reg: w0 & 31}, true
 }
 
-// slotOf returns the object slot the ID pair at i ends up stored in: through
-// the stub it calls, or by the store right after the call.
-func (a *aotImage) slotOf(i int) (int32, bool) {
-	_, reg, ok := a.idPair(i)
-	if !ok || i+3 >= a.words || !isBL(a.word(i+2)) {
-		return 0, false
+func (a *aotImage) slotArm64(l idLoad) (int32, bool) {
+	call := l.pos + l.size
+	if call+8 <= len(a.blob) {
+		if t, imm, ok := sturX0(a.u32(call + 4)); ok && t == l.reg {
+			return imm, true
+		}
 	}
-	if t, imm, ok := sturX0(a.word(i + 3)); ok && t == reg {
-		return imm, true
-	}
-	stub := blTarget(i+2, a.word(i+2))
-	for k := stub; k < stub+8 && k >= 0 && k < a.words; k++ {
-		if t, imm, ok := sturX0(a.word(k)); ok && t == 16 {
+	stub := blTarget(call, a.u32(call))
+	for k := stub; k < stub+32 && k >= 0 && k+4 <= len(a.blob); k += 4 {
+		if t, imm, ok := sturX0(a.u32(k)); ok && t == 16 {
 			return imm, true
 		}
 	}
 	return 0, false
 }
 
-// colorAfter finds, in the window [from, to), the ID pair loading indicator
-// ID ind, and returns the index of the next ID pair: the mode's color.
-func (a *aotImage) colorAfter(ind uint32, from, to int) (int, bool) {
-	for i := from; i < to; i++ {
-		if id, _, ok := a.idPair(i); !ok || id != ind {
-			continue
+// amd64
+
+func (a *aotImage) loadAmd64(p int) (idLoad, bool) {
+	b := a.blob
+	if p < 0 || p+11 > len(b) {
+		return idLoad{}, false
+	}
+	l := idLoad{pos: p, size: 5}
+	op := b[p]
+	if op == 0x41 {
+		l.size, l.reg, op = 6, 8, b[p+1]
+	}
+	if op < 0xb8 || op > 0xbf || b[p+l.size] != 0xe8 {
+		return idLoad{}, false
+	}
+	l.reg += uint32(op - 0xb8)
+	l.id = a.u32(p + l.size - 4)
+	return l, true
+}
+
+// storeAmd64 reports whether the bytes at p are `mov [base+disp8], reg` with
+// a 64-bit register (REX.W 89, mod=01, no SIB), returning reg and disp8.
+func (a *aotImage) storeAmd64(p int) (reg uint32, disp int32, ok bool) {
+	b := a.blob
+	if p < 0 || p+4 > len(b) || b[p]&0xf8 != 0x48 || b[p+1] != 0x89 {
+		return 0, 0, false
+	}
+	m := b[p+2]
+	if m>>6 != 1 || m&7 == 4 {
+		return 0, 0, false
+	}
+	return uint32(m>>3&7) | uint32(b[p]>>2&1)<<3, int32(int8(b[p+3])), true
+}
+
+func (a *aotImage) slotAmd64(l idLoad) (int32, bool) {
+	call := l.pos + l.size
+	if reg, disp, ok := a.storeAmd64(call + 5); ok && reg == l.reg {
+		return disp, true
+	}
+	stub := call + 5 + int(int32(a.u32(call+1)))
+	for k := stub; k < stub+24 && k >= 0 && k < len(a.blob); k++ {
+		if a.blob[k] == 0xc3 {
+			break
 		}
-		for j := i + 2; j < i+16 && j < a.words; j++ {
-			if _, _, ok := a.idPair(j); ok {
-				return j, true
-			}
+		if _, disp, ok := a.storeAmd64(k); ok {
+			return disp, true
 		}
 	}
 	return 0, false
 }
 
-type modeTable struct {
-	bypassColor int            // word index of the bypass color ID pair
-	colors      map[string]int // mode -> word index of its color ID pair
+// colorAfter finds, in [from, to), the load of indicator ID ind and returns
+// the next ID load after it: the mode's color.
+func (a *aotImage) colorAfter(ind uint32, from, to int) (idLoad, bool) {
+	for p := from; p < to; p += a.step() {
+		l, ok := a.loadAt(p)
+		if !ok || l.id != ind {
+			continue
+		}
+		for q := p + l.size + 1; q < p+96 && q < len(a.blob); q++ {
+			if q%a.step() != 0 {
+				continue
+			}
+			if c, ok := a.loadAt(q); ok {
+				return c, true
+			}
+		}
+	}
+	return idLoad{}, false
 }
 
-// findModeTable locates the compiled mode table: a window of code loading
-// the indicator IDs of all five modes, whose color pairs share one slot.
+type modeTable struct {
+	bypassColor idLoad            // the bypass entry's color load
+	colors      map[string]idLoad // mode -> its color load
+}
+
+// findModeTable locates the compiled mode table: code loading the indicator
+// IDs of all five modes close together, whose color loads share one slot.
 func (a *aotImage) findModeTable() (*modeTable, error) {
 	ids := map[string][]uint32{}
 	for mode, s := range modeIndicators {
@@ -241,14 +335,13 @@ func (a *aotImage) findModeTable() (*modeTable, error) {
 		}
 	}
 	var found []*modeTable
-	const window = 256 // words around the bypass indicator
-	for i := 0; i+1 < a.words; i++ {
-		id, _, ok := a.idPair(i)
-		if !ok || !contains(ids["bypass"], id) {
+	const window = 1024 // bytes around the bypass indicator
+	for p := 0; p < len(a.blob); p += a.step() {
+		l, ok := a.loadAt(p)
+		if !ok || !contains(ids["bypass"], l.id) {
 			continue
 		}
-		from, to := max(0, i-window), min(a.words, i+window)
-		bc, ok := a.colorAfter(id, i, i+1)
+		bc, ok := a.colorAfter(l.id, p, p+1)
 		if !ok {
 			continue
 		}
@@ -256,7 +349,8 @@ func (a *aotImage) findModeTable() (*modeTable, error) {
 		if !ok {
 			continue
 		}
-		t := &modeTable{bypassColor: bc, colors: map[string]int{}}
+		from, to := max(0, p-window), min(len(a.blob), p+window)
+		t := &modeTable{bypassColor: bc, colors: map[string]idLoad{}}
 		for mode := range modeIndicators {
 			if mode == "bypass" {
 				continue
@@ -303,19 +397,15 @@ func patchAOT(a *aotImage, like string, dryRun bool) error {
 	if !ok {
 		return fmt.Errorf("unknown mode %q: use default, plan, acceptEdits or auto", like)
 	}
-	newID, _, _ := a.idPair(donor)
-	oldID, reg, _ := a.idPair(t.bypassColor)
-	fmt.Printf("AOT mode table: bypass color pair at blob+0x%x (x%d), string ID 0x%x -> 0x%x (the %s mode's color)\n",
-		t.bypassColor*4, reg, oldID, newID, like)
-	if oldID == newID {
+	b := t.bypassColor
+	fmt.Printf("AOT mode table: bypass color load at blob+0x%x (register %d), string ID 0x%x -> 0x%x (the %s mode's color)\n",
+		b.pos, b.reg, b.id, donor.id, like)
+	if b.id == donor.id {
 		fmt.Println("already patched")
 		return nil
 	}
-	if dryRun {
-		return nil
+	if !dryRun {
+		a.setID(b, donor.id)
 	}
-	w0, w1 := a.word(t.bypassColor), a.word(t.bypassColor+1)
-	a.putWord(t.bypassColor, w0&^(0xffff<<5)|(newID&0xffff)<<5)
-	a.putWord(t.bypassColor+1, w1&^(0xffff<<5)|(newID>>16)<<5)
 	return nil
 }

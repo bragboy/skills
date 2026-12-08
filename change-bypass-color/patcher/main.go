@@ -74,14 +74,11 @@ func run(path, color, like string, dryRun bool) error {
 	if end > uint64(len(data)) || !bytes.Equal(data[end-uint64(len(trailer)):end], []byte(trailer)) {
 		return errors.New("Bun trailer not found: unknown executable layout")
 	}
-	aot, err := findAOT(data, payload, end)
+	aot, err := findAOT(data, payload, end, arm64)
 	if err != nil {
 		return err
 	}
 	if aot != nil {
-		if !arm64 {
-			return errors.New("ahead-of-time compiled build on x86-64: only arm64 is supported so far")
-		}
 		if err := patchAOT(aot, like, dryRun); err != nil || dryRun {
 			return err
 		}
@@ -167,6 +164,9 @@ func bunSection(path string) (uint64, bool, error) {
 		if s == nil || s.Seg != "__BUN" {
 			return 0, false, errors.New("no __BUN,__bun section: not a Bun single-file executable")
 		}
+		if f.Cpu != macho.CpuArm64 && f.Cpu != macho.CpuAmd64 {
+			return 0, false, fmt.Errorf("unsupported Mach-O CPU %v", f.Cpu)
+		}
 		return uint64(s.Offset), f.Cpu == macho.CpuArm64, nil
 	}
 	f, err := elf.Open(path)
@@ -177,6 +177,9 @@ func bunSection(path string) (uint64, bool, error) {
 	s := f.Section(".bun")
 	if s == nil || s.Type == elf.SHT_NOBITS {
 		return 0, false, errors.New("no .bun section: not a Bun single-file executable")
+	}
+	if f.Machine != elf.EM_AARCH64 && f.Machine != elf.EM_X86_64 {
+		return 0, false, fmt.Errorf("unsupported ELF machine %v", f.Machine)
 	}
 	return s.Offset, f.Machine == elf.EM_AARCH64, nil
 }
