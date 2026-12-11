@@ -17,8 +17,6 @@ Ask the user these in one go (use your question tool if you have one):
 
 Then confirm the goal in one line and break it into small, independent tasks.
 
-Turn on **keep-brewing** for the rest of the session before delegating anything: invoke the `keep-brewing` skill if it is installed, otherwise follow the rules under "Keep brewing" below. It is part of this skill, not optional.
-
 Keep status files out of git: in a git repo, add `.agent-status/` to `.git/info/exclude` (shared by every worktree of the repo) if it is not ignored already.
 
 ## Loop
@@ -68,14 +66,6 @@ You cannot see inside a subagent, so never assume "still running" means "still w
 - **Idle:** the agent's task shows it finished or stopped, but its status says it waits on something (often a process it did not start). It will not wake up by itself. Resume it with a message that names what changed ("the run you were waiting for finished at 18:13; start step 4 now"), or finish the step yourself.
 - Before you tell the user an agent is running, check that the process its status names is alive and its log is growing. An agent is not "running" just because its status file exists.
 - Tell the user plainly when you stopped or relaunched an agent and why. Never report "waiting for the agent" for an agent whose status is stale.
-
-## Keep brewing (always on)
-
-Tools like Herdr's caffeine cup keep the machine awake only while an agent is working: the lead in a turn, or any subagent still running. A background shell command is not an agent, so once your turn ends the machine may sleep in the middle of it.
-
-- **Subagents:** a running subagent keeps the machine awake by itself. Launch it (in the background is fine), end the turn, and let its completion notification bring you back. Never watch or poll a subagent from the foreground.
-- **Your own shell jobs** (builds, uploads, test suites, servers you wait on): run them in the foreground. If one must outlive a single command's timeout, start it, then wait on it in the foreground in chunks of a few minutes, with a one-line progress update between chunks; no tight polling. Wait at most 2 hours on one job, then say what is still running and ask the user whether to keep waiting or kill it.
-- When no shell job of yours is running, end the turn, even if subagents are still working.
 
 ## Rules
 

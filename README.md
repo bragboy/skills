@@ -29,8 +29,6 @@ At the start it asks you how to work:
 
 Each subagent keeps a small status file (`.agent-status/<task>.md`, kept out of git) with its own plan as numbered steps (it decides the steps and can change them as it goes), how long each finished step took, the step it is on now, an estimate of the time left (computed from its own step times, not guessed) and what it is waiting on. It deletes the file when it reports back. When you ask how an agent is doing, the lead answers from that file instead of interrupting it, for example "step 7 of 12, porting the scroll animations, running 6 min; about 25 min left". The file also shows when an agent is stuck: if it has not changed for a while and the process it says it is waiting on is gone, the lead nudges the agent once, then stops it and relaunches the rest of the work, and tells you why, instead of waiting forever.
 
-It also turns on [Keep Brewing](#keep-brewing) for the whole session, with its rules built in, so it works even if that skill is not installed: the lead runs its own builds and test runs in the foreground, while subagents run on their own and keep the computer awake by themselves.
-
 It keeps a running list of what is done, in progress and next, and ends with a summary of what landed, what was rejected and what is left.
 
 ### Meeting Video to Doc
