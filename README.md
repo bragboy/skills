@@ -31,6 +31,10 @@ Each subagent keeps a small status file (`.agent-status/<task>.md`, kept out of 
 
 It keeps a running list of what is done, in progress and next, and ends with a summary of what landed, what was rejected and what is left.
 
+### Three Plus One
+
+A 3+1 review of finished work before it becomes a pull request: three independent reviews, each from a different angle (correctness; design and maintainability; safety and robustness), then one more review aimed only at the fixes those three led to. The agent acts as the lead: it briefs the reviewers without its own opinion of the code, checks every finding against the code itself, fixes what is real, rejects the rest with a reason, and has the fixes reviewed once more. The reasoning is in [Why I Review My Work 3+1 Times](https://blog.francium.tech/why-i-review-my-work-3-1-times-the-probability-behind-a-simple-habit-46748936b89b). Invoke it with `/three_plus_one`.
+
 ### Meeting Video to Doc
 
 Turns a recorded meeting (an MP4 video plus its VTT transcript) into a dense Markdown document that another person or AI can work from. It is built for screen-share demos, where the speaker says "you can see here" or "type this" and the actual content is only on screen.
