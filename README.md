@@ -33,7 +33,7 @@ It keeps a running list of what is done, in progress and next, and ends with a s
 
 ### Three Plus One
 
-A 3+1 review of finished work before it becomes a pull request: three independent reviews, each from a different angle (correctness; design and maintainability; safety and robustness), then one more review aimed only at the fixes those three led to. The agent acts as the lead: it briefs the reviewers without its own opinion of the code, checks every finding against the code itself, fixes what is real, rejects the rest with a reason, and has the fixes reviewed once more. The reasoning is in [Why I Review My Work 3+1 Times](https://blog.francium.tech/why-i-review-my-work-3-1-times-the-probability-behind-a-simple-habit-46748936b89b). Invoke it with `/three_plus_one`.
+A 3+1 review of finished work before it becomes a pull request: three independent reviews, each from a different angle (correctness; simplicity and design; safety and robustness), then one more review aimed only at the fixes those three led to. The agent acts as the lead: it briefs the reviewers without its own opinion of the code, checks every finding against the code itself, fixes what is worth fixing, rejects the rest with a reason, and has the fixes reviewed once more. Reviewers are told a clean result is fine, so they do not pad findings, and trivial changes get one quick pass instead of the full ritual. The reasoning is in [Why I Review My Work 3+1 Times](https://blog.francium.tech/why-i-review-my-work-3-1-times-the-probability-behind-a-simple-habit-46748936b89b). Invoke it with `/three_plus_one`.
 
 ### Meeting Video to Doc
 
