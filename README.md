@@ -50,6 +50,12 @@ Before writing, it shows you a map of the meeting's sections and asks:
 
 It never makes up what was on screen. Anything it could not read clearly is marked as unverified, and the document ends with a caveats section. Needs `ffmpeg` installed.
 
+### Google Review Analysis
+
+Reads the Google Maps reviews of a place and turns them into practical guidance for an actual visit, instead of a star average. It asks which place (a Maps link or name), the timeline (last year recommended, or 6 months, 2 years, all time, custom) and what you are going there for, and checks that a Google account is logged in before reading, since logged-out pages hide reviews.
+
+It sorts by newest, scrolls through the whole window and expands every long review, then treats solicited reviews as noise: one-line five-stars, praise naming the same counter staff, bursts of similar reviews, single-review accounts. Detailed reviews of any rating carry the weight. The report covers the real rules and quirks: waiting, payment, hidden charges, what you can bring, parking and access, who may accompany whom, and whatever else your situation makes relevant, each with a confidence level and short dated quotes. It reads only and never posts anything. Invoke it with `/google-review-analysis`.
+
 ### Keep Brewing
 
 Keeps shell jobs in the foreground for the rest of the session. The agent never starts a build, upload or test run in the background and then ends its turn. It runs commands directly, or waits on long jobs in chunks of a few minutes with a short progress update in between. Subagents are different: a running subagent already counts as work, so the agent starts them, ends its turn and comes back when they report, without watching them.
