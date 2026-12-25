@@ -85,6 +85,14 @@ It works on a copy first: a small Go program rewrites the label's color in the b
 
 Every Claude Code update brings the red label back. Run the skill again, then `/restart`. If an update changes Claude Code's internals, it stops without installing anything and says where to look. Works on macOS (Apple Silicon or Intel) and Linux (x86-64). Needs Claude Code's native installer (`~/.local/bin/claude`), Go, and Perl. Run it from a folder Claude Code already trusts, or the check sees the trust prompt instead of the label.
 
+### Move Session
+
+Claude Code only. Moves the current session to another folder, for when a conversation started in one project turns out to belong somewhere else. Claude Code keeps each session under the folder it was started in, so you cannot simply resume it from another one.
+
+Run `/move-session ~/some/folder`. The agent checks the target and copies one command to your clipboard. Exit the session, paste the command, and the conversation reopens in the new folder with its full history. The move has to wait until you exit because Claude Code writes to the history file until then, and the script refuses to run while the session is still open.
+
+Only the conversation moves. The old project's files, `CLAUDE.md` and memory stay where they are, and the new folder's `CLAUDE.md` and memory load instead. Works on macOS and Linux.
+
 ### No Rm
 
 Keeps long unattended runs from stalling on a delete prompt. Even in bypass permissions mode, Claude Code still asks before some deletions it considers risky, such as `rm -rf` or `rm` with wildcards. If you start a big job with lots of parallel agents and walk away, one such command can leave the whole run waiting for an approval nobody is there to give.
