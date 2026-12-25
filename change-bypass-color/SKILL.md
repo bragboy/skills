@@ -27,7 +27,16 @@ There are two kinds of build, and the patcher picks the right path itself:
   ID the bypass entry loads for its color, so it borrows another mode's color.
   The format is reverse-engineered and documented at the top of
   `patcher/aot.go`. It handles arm64 (the Mac) and x86-64 (the Ubuntu
-  desktop); only the instruction decoding differs between them.
+  desktop); only the instruction decoding differs between them. Newer Mac
+  builds (seen in 2.1.355 to 2.1.358) keep the blob in `__BUN,__bun_data` and
+  the machine code in `__BUN_CODE,__bun_code`; Linux builds still have one
+  `.bun` section.
+
+Since 2.1.358 the Mac install is a notarized app bundle:
+`versions/<version>` is a link to
+`versions/bundles/<id>/claude.app/Contents/MacOS/claude`. There the script
+patches a copy of the whole bundle in `bundles/<id>.patched` and points the
+version link at it. The original bundle is never modified.
 
 ## Run it
 
@@ -42,13 +51,15 @@ test run skips the folder trust prompt); it takes about 40 seconds. It:
 
 1. resolves the active binary from `~/.local/bin/claude`,
 2. builds `patcher/` (Go) and exits early if that binary already has the color,
-3. patches a copy beside it, re-signs it ad hoc (macOS only), and starts it in a pseudo-terminal in bypass mode to check the footer is no longer red and nothing failed to parse,
-4. only then keeps the unpatched binary as `<version>.orig` and moves the copy over the original.
+3. patches a copy beside it (of the whole bundle, if there is one), re-signs it ad hoc (macOS only), and starts it in a pseudo-terminal in bypass mode to check the footer is no longer red and nothing failed to parse,
+4. only then swaps it in: for a bundle, repoints the version link; for a plain binary, keeps the unpatched one as `<version>.orig` and moves the copy over the original.
 
 When it finishes, tell the user to run `/restart` in each Claude session. The
 running process keeps the old binary until then.
 
-`CLAUDE_BIN=/path/to/binary` patches another binary instead, for testing on a copy.
+`CLAUDE_BIN=/path/to/binary` patches another binary instead, for testing on a
+copy. To test the bundle path, copy the `bundles/<id>` folder elsewhere, make a
+link to its binary, and pass that link.
 
 ## Colors
 
@@ -83,8 +94,10 @@ verified. Report its output, then:
 - `bypass mode color not found`: source build whose mode table changed. Search the
   binary for `external:"bypassPermissions"` (`LC_ALL=C grep -a -b -o -F`) and
   update `colorRe` in `patcher/main.go`.
-- `no __BUN,__bun section` or `no .bun section`: Bun moved its payload. Look
-  for it with `otool -l` (macOS) or `readelf -S -W` (Linux).
+- `no __BUN,__bun section`, `no .bun section` or `no AOT blob in
+  __BUN,__bun_data`: Bun moved its payload. Look for it with `otool -l`
+  (macOS) or `readelf -S -W` (Linux), find `BUNAOT01` in the file, and update
+  `splitAOT` or `bunSection` in `patcher/main.go`.
 - `Bun trailer not found` or `module table size ... not a multiple of 52`: Bun's
   executable layout changed (it was Bun 1.4.4). Recheck the trailer's 32-byte
   Offsets struct and the 13-word module record documented in `patcher/main.go`.
@@ -96,6 +109,15 @@ verified. Report its output, then:
   the home folder, which shows the trust prompt every time.
 
 ## Undo
+
+App bundle (macOS, 2.1.358+): point the version link back at the original.
+
+```sh
+L="$(readlink ~/.local/bin/claude)"; T="$(readlink "$L")"
+ln -sfn "$(printf %s "$T" | sed 's|\.patched/|/|')" "$L"
+```
+
+Plain binary (Linux, older Mac builds):
 
 ```sh
 V="$(readlink -f ~/.local/bin/claude)"; mv "$V.orig" "$V"

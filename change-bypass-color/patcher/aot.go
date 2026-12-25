@@ -11,6 +11,10 @@ package main
 //
 //   - The Bun payload holds a blob starting "BUNAOT01". At blob+0x70 is a
 //     table of {u32 offset, u32 size} sections, offsets relative to the blob.
+//   - On macOS, Bun splits this up in newer builds (seen in 2.1.355-2.1.358):
+//     the blob is in __BUN,__bun_data, with no length word or trailer, and the
+//     machine code is in __BUN_CODE,__bun_code. The instructions are the same.
+//     Linux builds still have one .bun section holding both.
 //   - One section is a string pool (all string bytes, packed, substrings
 //     shared). Another is a string table: one u32 per string ID, equal to
 //     (offset in pool << 7) | length. Only some IDs have entries there;
@@ -54,14 +58,16 @@ type section struct{ off, size uint32 }
 
 type aotImage struct {
 	blob     []byte // the AOT blob, a sub-slice of the file data
+	code     []byte // the machine code: the blob itself, or its own section
 	blobFile uint64 // file offset of blob[0]
 	sections []section
 	arm64    bool // machine code is arm64; otherwise amd64
 }
 
 // findAOT returns the AOT blob inside the Bun payload, or nil if the binary
-// is not ahead-of-time compiled.
-func findAOT(data []byte, payload, end uint64, arm64 bool) (*aotImage, error) {
+// is not ahead-of-time compiled. code is the machine code's own section, or
+// nil when the blob holds it.
+func findAOT(data []byte, payload, end uint64, code []byte, arm64 bool) (*aotImage, error) {
 	search := end
 	if search > payload+(1<<20) {
 		search = payload + (1 << 20)
@@ -72,7 +78,10 @@ func findAOT(data []byte, payload, end uint64, arm64 bool) (*aotImage, error) {
 	}
 	start := payload + uint64(i)
 	blob := data[start:end]
-	a := &aotImage{blob: blob, blobFile: start, arm64: arm64}
+	if code == nil {
+		code = blob
+	}
+	a := &aotImage{blob: blob, code: code, blobFile: start, arm64: arm64}
 	if start%4 != 0 {
 		return nil, errors.New("AOT blob is not 4-byte aligned: unknown layout")
 	}
@@ -154,7 +163,7 @@ func (a *aotImage) stringIDs(s string) []uint32 {
 
 // An ID load is the instruction(s) putting a string ID in a register, which
 // the next instruction passes to a stub with a call. Positions are byte
-// offsets into the blob.
+// offsets into the code.
 //
 //	arm64: movz xR, #lo ; movk xR, #hi, lsl #16 ; bl stub
 //	amd64: mov r32, imm32 (b8+r, or 41 b8+r for r8d-r15d) ; call stub (e8)
@@ -199,9 +208,9 @@ func (a *aotImage) setID(l idLoad, id uint32) {
 	a.putU32(l.pos+l.size-4, id)
 }
 
-func (a *aotImage) u32(p int) uint32 { return binary.LittleEndian.Uint32(a.blob[p:]) }
+func (a *aotImage) u32(p int) uint32 { return binary.LittleEndian.Uint32(a.code[p:]) }
 
-func (a *aotImage) putU32(p int, v uint32) { binary.LittleEndian.PutUint32(a.blob[p:], v) }
+func (a *aotImage) putU32(p int, v uint32) { binary.LittleEndian.PutUint32(a.code[p:], v) }
 
 // arm64
 
@@ -222,7 +231,7 @@ func sturX0(w uint32) (t uint32, imm int32, ok bool) {
 }
 
 func (a *aotImage) loadArm64(p int) (idLoad, bool) {
-	if p < 0 || p%4 != 0 || p+12 > len(a.blob) {
+	if p < 0 || p%4 != 0 || p+12 > len(a.code) {
 		return idLoad{}, false
 	}
 	w0, w1 := a.u32(p), a.u32(p+4)
@@ -234,13 +243,13 @@ func (a *aotImage) loadArm64(p int) (idLoad, bool) {
 
 func (a *aotImage) slotArm64(l idLoad) (int32, bool) {
 	call := l.pos + l.size
-	if call+8 <= len(a.blob) {
+	if call+8 <= len(a.code) {
 		if t, imm, ok := sturX0(a.u32(call + 4)); ok && t == l.reg {
 			return imm, true
 		}
 	}
 	stub := blTarget(call, a.u32(call))
-	for k := stub; k < stub+32 && k >= 0 && k+4 <= len(a.blob); k += 4 {
+	for k := stub; k < stub+32 && k >= 0 && k+4 <= len(a.code); k += 4 {
 		if t, imm, ok := sturX0(a.u32(k)); ok && t == 16 {
 			return imm, true
 		}
@@ -251,7 +260,7 @@ func (a *aotImage) slotArm64(l idLoad) (int32, bool) {
 // amd64
 
 func (a *aotImage) loadAmd64(p int) (idLoad, bool) {
-	b := a.blob
+	b := a.code
 	if p < 0 || p+11 > len(b) {
 		return idLoad{}, false
 	}
@@ -271,7 +280,7 @@ func (a *aotImage) loadAmd64(p int) (idLoad, bool) {
 // storeAmd64 reports whether the bytes at p are `mov [base+disp8], reg` with
 // a 64-bit register (REX.W 89, mod=01, no SIB), returning reg and disp8.
 func (a *aotImage) storeAmd64(p int) (reg uint32, disp int32, ok bool) {
-	b := a.blob
+	b := a.code
 	if p < 0 || p+4 > len(b) || b[p]&0xf8 != 0x48 || b[p+1] != 0x89 {
 		return 0, 0, false
 	}
@@ -288,8 +297,8 @@ func (a *aotImage) slotAmd64(l idLoad) (int32, bool) {
 		return disp, true
 	}
 	stub := call + 5 + int(int32(a.u32(call+1)))
-	for k := stub; k < stub+24 && k >= 0 && k < len(a.blob); k++ {
-		if a.blob[k] == 0xc3 {
+	for k := stub; k < stub+24 && k >= 0 && k < len(a.code); k++ {
+		if a.code[k] == 0xc3 {
 			break
 		}
 		if _, disp, ok := a.storeAmd64(k); ok {
@@ -307,7 +316,7 @@ func (a *aotImage) colorAfter(ind uint32, from, to int) (idLoad, bool) {
 		if !ok || l.id != ind {
 			continue
 		}
-		for q := p + l.size + 1; q < p+96 && q < len(a.blob); q++ {
+		for q := p + l.size + 1; q < p+96 && q < len(a.code); q++ {
 			if q%a.step() != 0 {
 				continue
 			}
@@ -336,7 +345,7 @@ func (a *aotImage) findModeTable() (*modeTable, error) {
 	}
 	var found []*modeTable
 	const window = 1024 // bytes around the bypass indicator
-	for p := 0; p < len(a.blob); p += a.step() {
+	for p := 0; p < len(a.code); p += a.step() {
 		l, ok := a.loadAt(p)
 		if !ok || !contains(ids["bypass"], l.id) {
 			continue
@@ -349,7 +358,7 @@ func (a *aotImage) findModeTable() (*modeTable, error) {
 		if !ok {
 			continue
 		}
-		from, to := max(0, p-window), min(len(a.blob), p+window)
+		from, to := max(0, p-window), min(len(a.code), p+window)
 		t := &modeTable{bypassColor: bc, colors: map[string]idLoad{}}
 		for mode := range modeIndicators {
 			if mode == "bypass" {
@@ -398,7 +407,7 @@ func patchAOT(a *aotImage, like string, dryRun bool) error {
 		return fmt.Errorf("unknown mode %q: use default, plan, acceptEdits or auto", like)
 	}
 	b := t.bypassColor
-	fmt.Printf("AOT mode table: bypass color load at blob+0x%x (register %d), string ID 0x%x -> 0x%x (the %s mode's color)\n",
+	fmt.Printf("AOT mode table: bypass color load at code+0x%x (register %d), string ID 0x%x -> 0x%x (the %s mode's color)\n",
 		b.pos, b.reg, b.id, donor.id, like)
 	if b.id == donor.id {
 		fmt.Println("already patched")

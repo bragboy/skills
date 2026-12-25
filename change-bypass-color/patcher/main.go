@@ -11,6 +11,8 @@
 // so Bun compiles the patched source instead, and (3) blanks the module's
 // "@bytecode" pragma. On macOS the caller then re-signs the result ad hoc.
 //
+// Newer builds are compiled ahead of time and have no source: see aot.go.
+//
 // Layout (Bun 1.4): the payload sits in the __BUN,__bun section on macOS
 // (Mach-O) and in the .bun section on Linux (ELF). Either section holds a u64
 // payload length
@@ -64,6 +66,24 @@ func run(path, color, like string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
+	if blob, code, ok, err := splitAOT(path); err != nil {
+		return err
+	} else if ok {
+		if max(blob.off+blob.size, code.off+code.size) > uint64(len(data)) {
+			return errors.New("Bun sections run past the end of the file")
+		}
+		aot, err := findAOT(data, blob.off, blob.off+blob.size, data[code.off:code.off+code.size], true)
+		if err != nil {
+			return err
+		}
+		if aot == nil {
+			return errors.New("no AOT blob in __BUN,__bun_data: unknown layout")
+		}
+		if err := patchAOT(aot, like, dryRun); err != nil || dryRun {
+			return err
+		}
+		return writeBack(path, data)
+	}
 	sectOff, arm64, err := bunSection(path)
 	if err != nil {
 		return err
@@ -74,7 +94,7 @@ func run(path, color, like string, dryRun bool) error {
 	if end > uint64(len(data)) || !bytes.Equal(data[end-uint64(len(trailer)):end], []byte(trailer)) {
 		return errors.New("Bun trailer not found: unknown executable layout")
 	}
-	aot, err := findAOT(data, payload, end, arm64)
+	aot, err := findAOT(data, payload, end, nil, arm64)
 	if err != nil {
 		return err
 	}
@@ -153,6 +173,35 @@ func writeBack(path string, data []byte) error {
 		return err
 	}
 	return os.WriteFile(path, data, info.Mode().Perm())
+}
+
+type fileRange struct{ off, size uint64 }
+
+// splitAOT finds the AOT blob and its machine code in a Mach-O executable
+// that keeps them in separate sections: __BUN,__bun_data and
+// __BUN_CODE,__bun_code. ok is false for any other layout.
+func splitAOT(path string) (blob, code fileRange, ok bool, err error) {
+	f, err := macho.Open(path)
+	if err != nil {
+		return blob, code, false, nil // not Mach-O: bunSection handles it
+	}
+	defer f.Close()
+	// Go through the sections by hand: __BUN_DATA has a __bun_data too.
+	for _, s := range f.Sections {
+		switch s.Seg + "," + s.Name {
+		case "__BUN,__bun_data":
+			blob = fileRange{uint64(s.Offset), s.Size}
+		case "__BUN_CODE,__bun_code":
+			code = fileRange{uint64(s.Offset), s.Size}
+		}
+	}
+	if blob.size == 0 || code.size == 0 {
+		return blob, code, false, nil
+	}
+	if f.Cpu != macho.CpuArm64 {
+		return blob, code, false, fmt.Errorf("unsupported Mach-O CPU %v for split Bun sections", f.Cpu)
+	}
+	return blob, code, true, nil
 }
 
 // bunSection returns the file offset of Bun's payload section: __BUN,__bun
