@@ -35,6 +35,10 @@ It keeps a running list of what is done, in progress and next, and ends with a s
 
 A 3+1 review of finished work before it becomes a pull request: three independent reviews, each from a different angle (correctness; simplicity and design; safety and robustness), then one more review aimed only at the fixes those three led to. The agent acts as the lead: it briefs the reviewers without its own opinion of the code, checks every finding against the code itself, fixes what is worth fixing, rejects the rest with a reason, and has the fixes reviewed once more. Reviewers are told a clean result is fine, so they do not pad findings, and trivial changes get one quick pass instead of the full ritual. The reasoning is in [Why I Review My Work 3+1 Times](https://blog.francium.tech/why-i-review-my-work-3-1-times-the-probability-behind-a-simple-habit-46748936b89b). Invoke it with `/three_plus_one`.
 
+### Magic 3
+
+Turns on Keep Brewing, Assume Reviewer and Three Plus One with one command, `/magic-3`, and asks no setup questions. Assume Reviewer runs with fixed settings: commit each accepted change, a separate git worktree per subagent, parallel when tasks are independent, and review by reading the diff and running the tests. Three Plus One runs once the work is finished, before any push or pull request. Needs the other three skills installed.
+
 ### Meeting Video to Doc
 
 Turns a recorded meeting (an MP4 video plus its VTT transcript) into a dense Markdown document that another person or AI can work from. It is built for screen-share demos, where the speaker says "you can see here" or "type this" and the actual content is only on screen.
